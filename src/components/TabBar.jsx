@@ -1,6 +1,75 @@
 import React, { useState, useRef, useEffect } from 'react';
 
-export default function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onNewTab, onColorChange, onRenameTab, tabColors }) {
+function MemoryWidget() {
+  const [mem, setMem] = useState(null);
+
+  useEffect(() => {
+    const poll = async () => {
+      const m = await window.electronAPI.getMemory();
+      setMem(m);
+    };
+    poll();
+    const interval = setInterval(poll, 10000);
+    return () => clearInterval(interval);
+  }, []);
+
+  if (!mem) return null;
+
+  const heapMB = Math.round(mem.heapUsed / 1024 / 1024);
+  const totalMB = Math.round((mem.totalPrivateBytes || mem.rss) / 1024 / 1024);
+  const heapPct = mem.heapUsed / mem.heapTotal;
+
+  const color = totalMB > 800 ? '#ff5f57' : totalMB > 400 ? '#ffb74d' : '#555';
+
+  const tooltip = [
+    `Total (all processes): ${totalMB}MB`,
+    `JS heap: ${heapMB}MB / ${Math.round(mem.heapTotal / 1024 / 1024)}MB`,
+    `Main RSS: ${Math.round(mem.rss / 1024 / 1024)}MB`,
+    `Includes: renderer, GPU, helpers`,
+  ].join('\n');
+
+  return (
+    <div style={memStyles.container} title={tooltip}>
+      <div style={{ ...memStyles.bar, width: `${Math.round(heapPct * 24)}px`, background: color }} />
+      <span style={{ ...memStyles.label, color }}>
+        {totalMB}MB
+      </span>
+      <span style={memStyles.rss}>total</span>
+    </div>
+  );
+}
+
+const memStyles = {
+  container: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '5px',
+    padding: '0 12px 0 8px',
+    flexShrink: 0,
+    cursor: 'default',
+    WebkitAppRegion: 'no-drag',
+  },
+  bar: {
+    height: '3px',
+    borderRadius: '2px',
+    maxWidth: '28px',
+    minWidth: '2px',
+    background: '#555',
+    transition: 'width 0.5s, background 0.5s',
+  },
+  label: {
+    fontSize: '11px',
+    fontFamily: 'monospace',
+    transition: 'color 0.5s',
+  },
+  rss: {
+    fontSize: '11px',
+    fontFamily: 'monospace',
+    color: '#3a3a3a',
+  },
+};
+
+export default function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onNewTab, onColorChange, onRenameTab, onToggleWatch, tabColors }) {
   const [contextMenu, setContextMenu] = useState(null); // { tabId, x, y }
   const [editingTabId, setEditingTabId] = useState(null);
   const [editingTitle, setEditingTitle] = useState('');
@@ -74,6 +143,7 @@ export default function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onN
               style={{
                 ...styles.tab,
                 ...(isActive ? styles.tabActive : styles.tabInactive),
+                ...(tab.hasActivity ? { boxShadow: 'inset 0 0 0 1px #c9a227' } : {}),
               }}
               onClick={() => onSelectTab(tab.id)}
               onContextMenu={(e) => handleTabContextMenu(e, tab.id)}
@@ -82,8 +152,11 @@ export default function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onN
                 style={{
                   ...styles.colorDot,
                   backgroundColor: tab.color,
-                  boxShadow: isActive ? `0 0 6px ${tab.color}88` : 'none',
+                  boxShadow: tab.watched
+                    ? `0 0 0 2px ${tab.color}66, 0 0 8px ${tab.color}88`
+                    : isActive ? `0 0 6px ${tab.color}88` : 'none',
                 }}
+                title={tab.watched ? 'Watching for quiet (right-click to disable)' : undefined}
               />
               {isEditing ? (
                 <input
@@ -124,6 +197,8 @@ export default function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onN
         +
       </button>
 
+      <MemoryWidget />
+
       {/* Context menu for color picker */}
       {contextMenu && (
         <div
@@ -146,6 +221,18 @@ export default function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onN
             ))}
           </div>
           <div style={styles.contextMenuDivider} />
+          <button
+            style={styles.contextMenuAction}
+            onClick={() => {
+              const tab = tabs.find(t => t.id === contextMenu.tabId);
+              if (tab) onToggleWatch(tab.id);
+              setContextMenu(null);
+            }}
+          >
+            {tabs.find(t => t.id === contextMenu?.tabId)?.watched
+              ? '◉ Stop watching'
+              : '◎ Watch for quiet'}
+          </button>
           <button
             style={styles.contextMenuAction}
             onClick={() => {

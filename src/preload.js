@@ -19,6 +19,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Read directory contents
   readDir: (dirPath) => ipcRenderer.invoke('fs:readdir', { dirPath }),
 
+  // File operations
+  copyItem: (src, dst) => ipcRenderer.invoke('fs:copyItem', { src, dst }),
+  moveItem: (src, dst) => ipcRenderer.invoke('fs:moveItem', { src, dst }),
+  deleteItem: (itemPath) => ipcRenderer.invoke('fs:deleteItem', { itemPath }),
+
+  // App memory usage
+  getMemory: () => ipcRenderer.invoke('app:memory'),
+
+  // OS notification
+  showNotification: (title, body) => ipcRenderer.send('notification:show', { title, body }),
+
+  // Open file with default OS app
+  openFile: (filePath) => ipcRenderer.invoke('shell:open', { filePath }),
+
   // Persist/restore state
   loadState: () => ipcRenderer.invoke('state:load'),
   saveState: (state) => ipcRenderer.invoke('state:save', state),
@@ -27,6 +41,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pathJoin: (...parts) => ipcRenderer.invoke('path:join', parts),
   pathDirname: (p) => ipcRenderer.invoke('path:dirname', p),
   getHomeDir: () => ipcRenderer.invoke('path:homedir'),
+
+  // Listen for PTY CWD changes (from shell OSC 7 integration)
+  onPtyCwd: (callback) => {
+    const handler = (event, payload) => callback(payload);
+    ipcRenderer.on('pty:cwd', handler);
+    return () => ipcRenderer.removeListener('pty:cwd', handler);
+  },
 
   // Listen for PTY data
   onPtyData: (callback) => {

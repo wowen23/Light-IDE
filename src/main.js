@@ -1,8 +1,8 @@
-const { app, BrowserWindow, ipcMain, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Notification, shell } = require('electron');
 const path = require('node:path');
 const pty = require('node-pty');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs').promises;
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
@@ -14,6 +14,79 @@ if (require('electron-squirrel-startup')) {
 const ptyProcesses = new Map();
 let ptyCounter = 0;
 let mainWindow = null;
+
+// ── VM config (OrbStack Ubuntu) ───────────────────────────────────────────────
+
+const VM_SSH_CONFIG = path.join(os.homedir(), '.orbstack', 'ssh', 'config');
+const VM_HOST = 'ubuntu@orb';
+const VM_SHELL_RC_DIR = '/tmp/terminal-ide-shell';
+let vmHomeDir = null;
+let vmShell = '/bin/bash';
+
+// Escape a string for use as a single-quoted shell argument
+function shellEscape(str) {
+  return "'" + str.replace(/'/g, "'\\''") + "'";
+}
+
+// Run a command in the VM over SSH; resolves with trimmed stdout
+function vmExec(command) {
+  return new Promise((resolve, reject) => {
+    execFile('ssh', [
+      '-F', VM_SSH_CONFIG,
+      '-o', 'BatchMode=yes',
+      '-o', 'ConnectTimeout=5',
+      VM_HOST,
+      command,
+    ], { timeout: 15000 }, (err, stdout) => {
+      if (err) reject(err);
+      else resolve(stdout.trim());
+    });
+  });
+}
+
+// Write content to a file in the VM via SSH stdin
+function vmWriteFile(remotePath, content) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn('ssh', [
+      '-F', VM_SSH_CONFIG,
+      '-o', 'BatchMode=yes',
+      VM_HOST,
+      `cat > ${shellEscape(remotePath)}`,
+    ]);
+    proc.stdin.write(content);
+    proc.stdin.end();
+    proc.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`vmWriteFile exit ${code}`));
+    });
+  });
+}
+
+// Write OSC 7 shell integration files to the VM so the file browser tracks CWD
+async function setupVmShellIntegration() {
+  await vmExec(`mkdir -p ${VM_SHELL_RC_DIR}`);
+
+  await vmWriteFile(`${VM_SHELL_RC_DIR}/.bashrc`, [
+    '[ -f ~/.bashrc ] && source ~/.bashrc',
+    '_ide_report_cwd() { printf "\\033]7;file://%s%s\\007" "$HOSTNAME" "$PWD"; }',
+    'PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_ide_report_cwd"',
+    '_ide_report_cwd',
+  ].join('\n'));
+
+  await vmWriteFile(`${VM_SHELL_RC_DIR}/.zshenv`,
+    '[ -f "$HOME/.zshenv" ] && ZDOTDIR="$HOME" source "$HOME/.zshenv"\n'
+  );
+
+  await vmWriteFile(`${VM_SHELL_RC_DIR}/.zshrc`, [
+    '[ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc"',
+    '_ide_report_cwd() { printf "\\033]7;file://%s%s\\007" "${HOST:-$HOSTNAME}" "$PWD"; }',
+    'autoload -Uz add-zsh-hook 2>/dev/null',
+    'add-zsh-hook precmd _ide_report_cwd 2>/dev/null',
+    '_ide_report_cwd',
+  ].join('\n'));
+}
+
+// ── Window ───────────────────────────────────────────────────────────────────
 
 const createWindow = () => {
   mainWindow = new BrowserWindow({
@@ -31,42 +104,44 @@ const createWindow = () => {
   });
 
   mainWindow.loadURL(MAIN_WINDOW_WEBPACK_ENTRY);
-
-  // Remove default menu
   Menu.setApplicationMenu(null);
 
   mainWindow.on('closed', () => {
-    // Kill all pty processes when the window is closed
     for (const [id, ptyProcess] of ptyProcesses.entries()) {
-      try {
-        ptyProcess.kill();
-      } catch (e) {
-        // ignore
-      }
+      try { ptyProcess.kill(); } catch (e) {}
       ptyProcesses.delete(id);
     }
     mainWindow = null;
   });
 };
 
-// IPC: Create a new PTY
+// ── PTY ──────────────────────────────────────────────────────────────────────
+
 ipcMain.handle('pty:create', (event, { cols, rows, cwd }) => {
-  const shell = process.env.SHELL || (os.platform() === 'win32' ? 'cmd.exe' : 'bash');
   const ptyId = ++ptyCounter;
 
-  // Use restored cwd if provided and valid, otherwise ~/Documents/Code, otherwise ~
-  const defaultCwd = path.join(os.homedir(), 'Documents', 'Code');
-  let startCwd = os.homedir();
-  for (const candidate of [cwd, defaultCwd]) {
-    if (!candidate) continue;
-    try { require('fs').statSync(candidate); startCwd = candidate; break; } catch (e) {}
-  }
+  // Default to VM home; fall back to root if we haven't fetched it yet
+  const startCwd = cwd || vmHomeDir || '/home/williamowen';
 
-  const ptyProcess = pty.spawn(shell, [], {
+  // Build the remote command: cd to the saved cwd then launch the user's shell
+  // with our OSC 7 integration loaded.
+  const isZsh = vmShell.endsWith('zsh');
+  const remoteCmd = isZsh
+    ? `cd ${shellEscape(startCwd)} 2>/dev/null; ZDOTDIR=${VM_SHELL_RC_DIR} zsh`
+    : `cd ${shellEscape(startCwd)} 2>/dev/null; bash --rcfile ${VM_SHELL_RC_DIR}/.bashrc`;
+
+  const ptyProcess = pty.spawn('ssh', [
+    '-F', VM_SSH_CONFIG,
+    '-t',
+    '-o', 'BatchMode=yes',
+    '-o', 'ConnectTimeout=5',
+    VM_HOST,
+    remoteCmd,
+  ], {
     name: 'xterm-256color',
     cols: cols || 80,
     rows: rows || 24,
-    cwd: startCwd,
+    cwd: os.homedir(), // local dir for the ssh process itself — doesn't matter
     env: {
       ...process.env,
       TERM: 'xterm-256color',
@@ -77,6 +152,17 @@ ipcMain.handle('pty:create', (event, { cols, rows, cwd }) => {
   ptyProcesses.set(ptyId, ptyProcess);
 
   ptyProcess.onData((data) => {
+    // Parse OSC 7: ESC ] 7 ; file:// [host] /path BEL-or-ST
+    // This fires on every prompt — zero polling needed.
+    const osc7 = data.match(/\x1b\]7;file:\/\/[^/]*(\/.+?)(?:\x07|\x1b\\)/);
+    if (osc7) {
+      const newCwd = decodeURIComponent(osc7[1]);
+      ptyProcess.__cwd = newCwd;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('pty:cwd', { ptyId, cwd: newCwd });
+      }
+    }
+
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('pty:data', { ptyId, data });
     }
@@ -92,113 +178,122 @@ ipcMain.handle('pty:create', (event, { cols, rows, cwd }) => {
   return ptyId;
 });
 
-// IPC: Write data to PTY
 ipcMain.on('pty:write', (event, { ptyId, data }) => {
   const ptyProcess = ptyProcesses.get(ptyId);
-  if (ptyProcess) {
-    ptyProcess.write(data);
-  }
+  if (ptyProcess) ptyProcess.write(data);
 });
 
-// IPC: Resize PTY
 ipcMain.on('pty:resize', (event, { ptyId, cols, rows }) => {
   const ptyProcess = ptyProcesses.get(ptyId);
   if (ptyProcess) {
-    try {
-      ptyProcess.resize(cols, rows);
-    } catch (e) {
-      // ignore resize errors
-    }
+    try { ptyProcess.resize(cols, rows); } catch (e) {}
   }
 });
 
-// IPC: Kill PTY
 ipcMain.on('pty:kill', (event, { ptyId }) => {
   const ptyProcess = ptyProcesses.get(ptyId);
   if (ptyProcess) {
-    try {
-      ptyProcess.kill();
-    } catch (e) {
-      // ignore
-    }
+    try { ptyProcess.kill(); } catch (e) {}
     ptyProcesses.delete(ptyId);
   }
 });
 
-// IPC: Persist/restore app state
+// IPC: Get CWD — OSC 7 cache only (lsof would return macOS SSH process CWD, not the VM path)
+ipcMain.handle('pty:getCwd', (event, { ptyId }) => {
+  const ptyProcess = ptyProcesses.get(ptyId);
+  if (!ptyProcess) return vmHomeDir || os.homedir();
+  return ptyProcess.__cwd || vmHomeDir || os.homedir();
+});
+
+// ── State ────────────────────────────────────────────────────────────────────
+
 ipcMain.handle('state:load', async () => {
   try {
-    const statePath = path.join(app.getPath('userData'), 'ide-state.json');
-    const data = await fs.readFile(statePath, 'utf8');
+    const data = await fs.readFile(path.join(app.getPath('userData'), 'ide-state.json'), 'utf8');
     return JSON.parse(data);
-  } catch (e) {
-    return null;
-  }
+  } catch (e) { return null; }
 });
 
 ipcMain.handle('state:save', async (event, state) => {
   try {
-    const statePath = path.join(app.getPath('userData'), 'ide-state.json');
-    await fs.writeFile(statePath, JSON.stringify(state, null, 2), 'utf8');
-  } catch (e) {
-    console.error('Failed to save state:', e);
-  }
+    await fs.writeFile(path.join(app.getPath('userData'), 'ide-state.json'), JSON.stringify(state, null, 2), 'utf8');
+  } catch (e) { console.error('Failed to save state:', e); }
 });
 
-// IPC: Path/env helpers for renderer
+// ── Memory ───────────────────────────────────────────────────────────────────
+
+ipcMain.handle('app:memory', () => {
+  const m = process.memoryUsage();
+  let totalPrivateBytes = 0;
+  try {
+    for (const metric of app.getAppMetrics()) {
+      totalPrivateBytes += metric.memory?.privateBytes ?? 0;
+    }
+  } catch (e) {}
+  return { heapUsed: m.heapUsed, heapTotal: m.heapTotal, rss: m.rss, totalPrivateBytes };
+});
+
+// ── Misc IPC ─────────────────────────────────────────────────────────────────
+
+ipcMain.on('notification:show', (event, { title, body }) => {
+  if (Notification.isSupported()) new Notification({ title, body }).show();
+});
+
+ipcMain.handle('shell:open', (event, { filePath }) => shell.openPath(filePath));
 ipcMain.handle('path:join', (event, parts) => path.join(...parts));
 ipcMain.handle('path:dirname', (event, p) => path.dirname(p));
-ipcMain.handle('path:homedir', () => os.homedir());
+// Return the VM home so FileBrowser formats paths as ~/... correctly
+ipcMain.handle('path:homedir', () => vmHomeDir || os.homedir());
 
-// IPC: Get CWD of PTY's shell process
-ipcMain.handle('pty:getCwd', (event, { ptyId }) => {
-  return new Promise((resolve) => {
-    const ptyProcess = ptyProcesses.get(ptyId);
-    if (!ptyProcess) { resolve(os.homedir()); return; }
-    if (os.platform() === 'win32') { resolve(os.homedir()); return; }
-    execFile('lsof', ['-a', '-d', 'cwd', '-p', String(ptyProcess.pid), '-Fn'], { timeout: 3000 }, (err, stdout) => {
-      if (err || !stdout) { resolve(os.homedir()); return; }
-      const line = stdout.split('\n').find(l => l.startsWith('n'));
-      resolve(line ? line.slice(1) : os.homedir());
-    });
-  });
+// ── Filesystem (via VM SSH) ───────────────────────────────────────────────────
+
+ipcMain.handle('fs:copyItem', async (event, { src, dst }) => {
+  await vmExec(`cp -r ${shellEscape(src)} ${shellEscape(dst)}`);
 });
 
-// IPC: Read directory contents
+ipcMain.handle('fs:moveItem', async (event, { src, dst }) => {
+  await vmExec(`mv ${shellEscape(src)} ${shellEscape(dst)}`);
+});
+
+ipcMain.handle('fs:deleteItem', async (event, { itemPath }) => {
+  await vmExec(`rm -rf ${shellEscape(itemPath)}`);
+});
+
 ipcMain.handle('fs:readdir', async (event, { dirPath }) => {
   try {
-    const entries = await fs.readdir(dirPath, { withFileTypes: true });
-    const result = await Promise.all(entries.map(async (entry) => {
-      let isDir = entry.isDirectory();
-      if (entry.isSymbolicLink()) {
-        try {
-          const stat = await fs.stat(path.join(dirPath, entry.name));
-          isDir = stat.isDirectory();
-        } catch (e) { isDir = false; }
-      }
-      return { name: entry.name, isDir };
-    }));
-    return result.sort((a, b) => {
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-    });
+    // Base64-encode the path so it's safe to embed in the Python one-liner
+    // regardless of spaces, quotes, or special characters.
+    const encoded = Buffer.from(dirPath).toString('base64');
+    const script = [
+      `import os,json,base64`,
+      `p=base64.b64decode('${encoded}').decode()`,
+      `entries=list(os.scandir(p))`,
+      `print(json.dumps([{'name':e.name,'isDir':e.is_dir(follow_symlinks=True)} for e in sorted(entries,key=lambda e:(not e.is_dir(follow_symlinks=True),e.name.lower()))]))`,
+    ].join(';');
+    const stdout = await vmExec(`python3 -c ${shellEscape(script)}`);
+    return JSON.parse(stdout);
   } catch (e) {
+    console.error('fs:readdir failed:', e.message);
     return [];
   }
 });
 
-app.whenReady().then(() => {
-  createWindow();
+// ── App lifecycle ────────────────────────────────────────────────────────────
 
+app.whenReady().then(async () => {
+  try {
+    await setupVmShellIntegration();
+    vmHomeDir = await vmExec('echo $HOME');
+    vmShell = await vmExec('echo $SHELL').catch(() => '/bin/bash');
+  } catch (e) {
+    console.error('VM setup failed (is OrbStack running?):', e.message);
+  }
+  createWindow();
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  if (process.platform !== 'darwin') app.quit();
 });

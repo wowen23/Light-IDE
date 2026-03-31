@@ -20,7 +20,7 @@ let tabIdCounter = 0;
 
 function makeTab(color) {
   tabIdCounter++;
-  return { id: tabIdCounter, title: `Terminal ${tabIdCounter}`, ptyId: null, color: color || COLORS[0] };
+  return { id: tabIdCounter, title: `Terminal ${tabIdCounter}`, ptyId: null, color: color || COLORS[0], watched: false, hasActivity: false };
 }
 
 function makeProject(name, color) {
@@ -39,6 +39,7 @@ function makeProject(name, color) {
 export default function App() {
   const [projects, setProjects] = useState([]);
   const [activeProjectId, setActiveProjectId] = useState(null);
+  const [visitedProjects, setVisitedProjects] = useState(new Set());
   const initializedRef = useRef(false);
   const saveTimerRef = useRef(null);
 
@@ -50,6 +51,7 @@ export default function App() {
     const p = makeProject(name, color);
     setProjects(prev => [...prev, p]);
     setActiveProjectId(p.id);
+    setVisitedProjects(prev => new Set([...prev, p.id]));
     return p.id;
   }, []);
 
@@ -110,10 +112,23 @@ export default function App() {
     setActiveProjectId(current => {
       if (!current) return current;
       setProjects(prev => prev.map(p =>
-        p.id !== current ? p : { ...p, activeTabId: tabId }
+        p.id !== current ? p : {
+          ...p,
+          activeTabId: tabId,
+          tabs: p.tabs.map(t => t.id === tabId ? { ...t, hasActivity: false } : t),
+        }
       ));
       return current;
     });
+  }, []);
+
+  const setTabActivity = useCallback((projectId, tabId) => {
+    setProjects(prev => prev.map(p =>
+      p.id !== projectId ? p : {
+        ...p,
+        tabs: p.tabs.map(t => t.id === tabId ? { ...t, hasActivity: true } : t),
+      }
+    ));
   }, []);
 
   const renameTab = useCallback((tabId, title) => {
@@ -156,6 +171,18 @@ export default function App() {
     ));
   }, []);
 
+  const toggleTabWatch = useCallback((tabId) => {
+    setActiveProjectId(current => {
+      if (!current) return current;
+      setProjects(prev => prev.map(p =>
+        p.id !== current ? p : {
+          ...p, tabs: p.tabs.map(t => t.id === tabId ? { ...t, watched: !t.watched } : t)
+        }
+      ));
+      return current;
+    });
+  }, []);
+
 
   // ── Keyboard shortcuts ──────────────────────────────────────────────────────
 
@@ -185,15 +212,17 @@ export default function App() {
         addProject(undefined, COLORS[projectIdCounter % COLORS.length]);
         return;
       }
-      if (meta && shift && (e.key === '[' || e.key === ']')) {
+      if (e.metaKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
         e.preventDefault();
         setProjects(prev => {
           const idx = prev.findIndex(p => p.id === activeProjectId);
           if (idx === -1) return prev;
-          const next = e.key === ']'
+          const next = e.code === 'BracketRight'
             ? Math.min(idx + 1, prev.length - 1)
             : Math.max(idx - 1, 0);
-          setActiveProjectId(prev[next].id);
+          const nextId = prev[next].id;
+          setActiveProjectId(nextId);
+          setVisitedProjects(vp => new Set([...vp, nextId]));
           return prev;
         });
         return;
@@ -232,11 +261,12 @@ export default function App() {
 
     window.electronAPI.loadState().then((saved) => {
       if (saved?.projects?.length > 0) {
-        // Restore counters so new IDs don't collide
         projectIdCounter = saved.projectIdCounter ?? saved.projects.length;
         tabIdCounter = saved.tabIdCounter ?? saved.projects.flatMap(p => p.tabs).length;
+        const activeId = saved.activeProjectId ?? saved.projects[0].id;
         setProjects(saved.projects);
-        setActiveProjectId(saved.activeProjectId ?? saved.projects[0].id);
+        setActiveProjectId(activeId);
+        setVisitedProjects(new Set([activeId]));
       } else {
         addProject('Default', COLORS[0]);
       }
@@ -248,9 +278,19 @@ export default function App() {
   return (
     <div style={{ display: 'flex', height: '100vh', background: '#1a1a1a' }}>
       <ProjectSidebar
-        projects={projects}
+        projects={projects.map(p => ({
+          ...p,
+          hasActivity: p.id !== activeProjectId && p.tabs.some(t => t.hasActivity),
+        }))}
         activeProjectId={activeProjectId}
-        onSelectProject={setActiveProjectId}
+        onSelectProject={(id) => {
+          setActiveProjectId(id);
+          setVisitedProjects(prev => new Set([...prev, id]));
+          setProjects(prev => prev.map(p => {
+            if (p.id !== id) return p;
+            return { ...p, tabs: p.tabs.map(t => t.id === p.activeTabId ? { ...t, hasActivity: false } : t) };
+          }));
+        }}
         onAddProject={() => addProject(undefined, COLORS[projectIdCounter % COLORS.length])}
         onRenameProject={renameProject}
         onDeleteProject={deleteProject}
@@ -275,42 +315,49 @@ export default function App() {
             }}
           >
             <TabBar
-              tabs={project.tabs}
+              tabs={project.tabs.map(t => ({ ...t, hasActivity: t.id !== project.activeTabId && (t.hasActivity || false) }))}
               activeTabId={project.activeTabId}
               onSelectTab={switchTab}
               onCloseTab={closeTab}
               onNewTab={() => addTab(COLORS[tabIdCounter % COLORS.length])}
               onColorChange={updateTabColor}
               onRenameTab={renameTab}
+              onToggleWatch={toggleTabWatch}
               tabColors={COLORS}
             />
             <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-              {project.tabs.map(tab => (
-                <div
-                  key={tab.id}
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    display: tab.id === project.activeTabId ? 'flex' : 'none',
-                  }}
-                >
-                  <FileBrowser
-                    ptyId={tab.ptyId}
-                    tabColor={tab.color}
-                    isActive={tab.id === project.activeTabId && project.id === activeProjectId}
-                    onCwdChange={(cwd) => updateTabCwd(project.id, tab.id, cwd)}
-                  />
-                  <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-                    <Terminal
-                      tabId={tab.id}
-                      isActive={tab.id === project.activeTabId && project.id === activeProjectId}
-                      onPtyCreated={(ptyId) => updateTabPtyId(project.id, tab.id, ptyId)}
-                      onClose={() => closeTab(tab.id)}
-                      initialCwd={tab.cwd || null}
+              {visitedProjects.has(project.id) && project.tabs.map(tab => {
+                const tabIsActive = tab.id === project.activeTabId && project.id === activeProjectId;
+                return (
+                  <div
+                    key={tab.id}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      display: tab.id === project.activeTabId ? 'flex' : 'none',
+                    }}
+                  >
+                    <FileBrowser
+                      ptyId={tab.ptyId}
+                      tabColor={tab.color}
+                      isActive={tabIsActive}
+                      onCwdChange={(cwd) => updateTabCwd(project.id, tab.id, cwd)}
                     />
+                    <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
+                      <Terminal
+                        tabId={tab.id}
+                        isActive={tabIsActive}
+                        onPtyCreated={(ptyId) => updateTabPtyId(project.id, tab.id, ptyId)}
+                        onClose={() => closeTab(tab.id)}
+                        initialCwd={tab.cwd || null}
+                        watched={tab.watched}
+                        tabTitle={tab.title}
+                        onActivity={() => setTabActivity(project.id, tab.id)}
+                      />
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
               {project.tabs.length === 0 && (
                 <div style={styles.emptyState}>Press Cmd+T to open a new terminal</div>
               )}

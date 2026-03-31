@@ -62,6 +62,7 @@ export default function ProjectSidebar({
                 ...styles.item,
                 ...(isActive ? styles.itemActive : styles.itemInactive),
                 borderLeftColor: isActive ? project.color : 'transparent',
+                ...(project.hasActivity ? { boxShadow: 'inset 0 0 0 1px #c9a227' } : {}),
               }}
               onClick={() => onSelectProject(project.id)}
               onContextMenu={(e) => {
