@@ -56,6 +56,28 @@ Rather than polling `lsof`, the main process writes temporary shell rc files to 
 - **`Terminal`** — wraps `xterm.js` + `FitAddon`. Created once on mount; PTY lifecycle tied to component lifecycle. Tracks scroll position to show a "↓ bottom" button. Implements "quiet watch": sends an OS notification when a watched tab goes silent for 4 s while not focused.
 - **`FileBrowser`** — 220 px left panel showing the terminal's CWD. Syncs automatically via OSC 7 events; can be manually decoupled with the up/sync buttons. Supports copy/cut/paste/rename/delete via context menu.
 
+### IPC surface (`window.electronAPI`)
+
+All renderer↔main communication goes through `src/preload.js`. The exposed API:
+
+| Method | IPC channel | Direction |
+|---|---|---|
+| `createPty(opts)` | `pty:create` | invoke |
+| `writePty(ptyId, data)` | `pty:write` | send |
+| `resizePty(ptyId, cols, rows)` | `pty:resize` | send |
+| `killPty(ptyId)` | `pty:kill` | send |
+| `getCwd(ptyId)` | `pty:getCwd` | invoke |
+| `readDir(dirPath)` | `fs:readdir` | invoke |
+| `copyItem/moveItem/deleteItem` | `fs:*` | invoke |
+| `getMemory()` | `app:memory` | invoke |
+| `showNotification(title, body)` | `notification:show` | send |
+| `openFile(filePath)` | `shell:open` | invoke |
+| `loadState/saveState` | `state:load/save` | invoke |
+| `pathJoin/pathDirname/getHomeDir` | `path:*` | invoke |
+| `onPtyCwd/onPtyData/onPtyExit` | `pty:cwd/data/exit` | listen (returns unsub fn) |
+
+When adding a new IPC channel: add `ipcMain.handle`/`ipcMain.on` in `src/main.js`, expose it in `src/preload.js`, then consume via `window.electronAPI` in the renderer.
+
 ### Keyboard shortcuts (global, handled in `App.jsx`)
 
 | Shortcut | Action |

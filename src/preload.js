@@ -19,6 +19,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Read directory contents
   readDir: (dirPath) => ipcRenderer.invoke('fs:readdir', { dirPath }),
 
+  // Read file contents (text)
+  readFile: (filePath) => ipcRenderer.invoke('fs:readFile', { filePath }),
+
   // File operations
   copyItem: (src, dst) => ipcRenderer.invoke('fs:copyItem', { src, dst }),
   moveItem: (src, dst) => ipcRenderer.invoke('fs:moveItem', { src, dst }),

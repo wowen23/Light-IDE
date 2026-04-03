@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { isTextFile } from './TextEditor';
 
-export default function FileBrowser({ ptyId, tabColor, isActive, onCwdChange }) {
+export default function FileBrowser({ ptyId, tabColor, isActive, onCwdChange, onOpenFile }) {
   const [browsePath, setBrowsePath] = useState(null);
   const [entries, setEntries] = useState([]);
   const [isManualNav, setIsManualNav] = useState(false);
@@ -81,6 +82,8 @@ export default function FileBrowser({ ptyId, tabColor, isActive, onCwdChange }) 
     const fullPath = await window.electronAPI.pathJoin(browsePath, entry.name);
     if (entry.isDir) {
       navigateTo(fullPath);
+    } else if (onOpenFile && isTextFile(entry.name)) {
+      onOpenFile(fullPath);
     } else {
       window.electronAPI.openFile(fullPath);
     }

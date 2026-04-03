@@ -88,6 +88,13 @@ async function setupVmShellIntegration() {
 
 // ── Window ───────────────────────────────────────────────────────────────────
 
+// Set dock icon (macOS dev mode — packager uses forge.config.js icon field)
+if (process.platform === 'darwin' && app.dock) {
+  const { nativeImage } = require('electron');
+  const iconPath = path.join(app.getAppPath(), 'assets', 'icon.png');
+  app.dock.setIcon(nativeImage.createFromPath(iconPath));
+}
+
 const createWindow = () => {
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -257,6 +264,23 @@ ipcMain.handle('fs:moveItem', async (event, { src, dst }) => {
 
 ipcMain.handle('fs:deleteItem', async (event, { itemPath }) => {
   await vmExec(`rm -rf ${shellEscape(itemPath)}`);
+});
+
+ipcMain.handle('fs:readFile', async (event, { filePath }) => {
+  const encoded = Buffer.from(filePath).toString('base64');
+  const script = `import base64,sys; sys.stdout.buffer.write(open(base64.b64decode('${encoded}').decode(),'rb').read())`;
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    const proc = spawn('ssh', [
+      '-F', VM_SSH_CONFIG, '-o', 'BatchMode=yes', VM_HOST,
+      `python3 -c ${shellEscape(script)}`,
+    ]);
+    proc.stdout.on('data', (d) => chunks.push(d));
+    proc.on('close', (code) => {
+      if (code === 0) resolve(Buffer.concat(chunks).toString('utf8'));
+      else reject(new Error(`readFile exit ${code}`));
+    });
+  });
 });
 
 ipcMain.handle('fs:readdir', async (event, { dirPath }) => {

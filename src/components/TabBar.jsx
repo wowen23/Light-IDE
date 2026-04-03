@@ -220,6 +220,7 @@ export default function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onN
               />
             ))}
           </div>
+          {tabs.find(t => t.id === contextMenu?.tabId)?.type !== 'editor' && (<>
           <div style={styles.contextMenuDivider} />
           <button
             style={styles.contextMenuAction}
@@ -233,6 +234,7 @@ export default function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onN
               ? '◉ Stop watching'
               : '◎ Watch for quiet'}
           </button>
+          </>)}
           <button
             style={styles.contextMenuAction}
             onClick={() => {

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import TabBar from './components/TabBar';
 import Terminal from './components/Terminal';
+import TextEditor from './components/TextEditor';
 import FileBrowser from './components/FileBrowser';
 import ProjectSidebar from './components/ProjectSidebar';
 
@@ -20,7 +21,13 @@ let tabIdCounter = 0;
 
 function makeTab(color) {
   tabIdCounter++;
-  return { id: tabIdCounter, title: `Terminal ${tabIdCounter}`, ptyId: null, color: color || COLORS[0], watched: false, hasActivity: false };
+  return { id: tabIdCounter, title: `Terminal ${tabIdCounter}`, type: 'terminal', ptyId: null, color: color || COLORS[0], watched: false, hasActivity: false };
+}
+
+function makeEditorTab(filePath, color) {
+  tabIdCounter++;
+  const fileName = filePath.split('/').pop();
+  return { id: tabIdCounter, title: fileName, type: 'editor', filePath, ptyId: null, color: color || COLORS[0], watched: false, hasActivity: false };
 }
 
 function makeProject(name, color) {
@@ -169,6 +176,25 @@ export default function App() {
         ...p, tabs: p.tabs.map(t => t.id === tabId ? { ...t, cwd } : t)
       }
     ));
+  }, []);
+
+  const openFileInTab = useCallback((filePath) => {
+    setActiveProjectId(current => {
+      const pid = current;
+      if (!pid) return current;
+      setProjects(prev => {
+        const project = prev.find(p => p.id === pid);
+        if (!project) return prev;
+        // If already open in a tab in this project, just switch to it
+        const existing = project.tabs.find(t => t.type === 'editor' && t.filePath === filePath);
+        if (existing) {
+          return prev.map(p => p.id !== pid ? p : { ...p, activeTabId: existing.id });
+        }
+        const tab = makeEditorTab(filePath, COLORS[tabIdCounter % COLORS.length]);
+        return prev.map(p => p.id !== pid ? p : { ...p, tabs: [...p.tabs, tab], activeTabId: tab.id });
+      });
+      return current;
+    });
   }, []);
 
   const toggleTabWatch = useCallback((tabId) => {
@@ -338,22 +364,30 @@ export default function App() {
                     }}
                   >
                     <FileBrowser
-                      ptyId={tab.ptyId}
+                      ptyId={tab.type === 'terminal' ? tab.ptyId : null}
                       tabColor={tab.color}
                       isActive={tabIsActive}
                       onCwdChange={(cwd) => updateTabCwd(project.id, tab.id, cwd)}
+                      onOpenFile={openFileInTab}
                     />
                     <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-                      <Terminal
-                        tabId={tab.id}
-                        isActive={tabIsActive}
-                        onPtyCreated={(ptyId) => updateTabPtyId(project.id, tab.id, ptyId)}
-                        onClose={() => closeTab(tab.id)}
-                        initialCwd={tab.cwd || null}
-                        watched={tab.watched}
-                        tabTitle={tab.title}
-                        onActivity={() => setTabActivity(project.id, tab.id)}
-                      />
+                      {tab.type === 'editor' ? (
+                        <TextEditor
+                          filePath={tab.filePath}
+                          tabColor={tab.color}
+                        />
+                      ) : (
+                        <Terminal
+                          tabId={tab.id}
+                          isActive={tabIsActive}
+                          onPtyCreated={(ptyId) => updateTabPtyId(project.id, tab.id, ptyId)}
+                          onClose={() => closeTab(tab.id)}
+                          initialCwd={tab.cwd || null}
+                          watched={tab.watched}
+                          tabTitle={tab.title}
+                          onActivity={() => setTabActivity(project.id, tab.id)}
+                        />
+                      )}
                     </div>
                   </div>
                 );
