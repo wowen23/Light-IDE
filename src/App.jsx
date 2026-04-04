@@ -364,14 +364,14 @@ export default function App() {
                     }}
                   >
                     <FileBrowser
-                      ptyId={tab.type === 'terminal' ? tab.ptyId : null}
+                      ptyId={tab.type !== 'editor' ? tab.ptyId : null}
                       tabColor={tab.color}
                       isActive={tabIsActive}
                       onCwdChange={(cwd) => updateTabCwd(project.id, tab.id, cwd)}
                       onOpenFile={openFileInTab}
                     />
                     <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-                      {tab.type === 'editor' ? (
+                      {tab.type === 'editor' && tab.filePath ? (
                         <TextEditor
                           filePath={tab.filePath}
                           tabColor={tab.color}
