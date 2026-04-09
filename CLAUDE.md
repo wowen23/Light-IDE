@@ -47,7 +47,7 @@ State is debounce-saved (500 ms) to disk via `window.electronAPI.saveState`. On 
 
 ### CWD tracking (shell integration)
 
-Rather than polling `lsof`, the main process writes temporary shell rc files to `os.tmpdir()/terminal-ide-shell/` at startup. These inject an OSC 7 (`\x1b]7;file://...`) `precmd` hook for zsh and a `PROMPT_COMMAND` addition for bash. The renderer subscribes to `pty:cwd` IPC events and updates the FileBrowser automatically. `lsof` is only used as a one-time fallback before the first prompt.
+On startup the main process writes temporary shell rc files to `os.tmpdir()/terminal-ide-shell/`. These inject an OSC 7 (`\x1b]7;file://...`) `precmd` hook for zsh and a `PROMPT_COMMAND` addition for bash. The renderer subscribes to `pty:cwd` IPC events and updates the FileBrowser automatically. CWD tracking is not available on Windows (PowerShell doesn't emit OSC 7).
 
 ### Component responsibilities
 
